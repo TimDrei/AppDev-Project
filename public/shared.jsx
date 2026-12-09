@@ -1,5 +1,15 @@
 const { useState, useEffect, useRef } = React;
 
+async function signOut(destination = "index.html") {
+  try {
+    const response = await fetch("logout.php", { method: "POST" });
+    if (!response.ok) throw new Error("Sign-out request failed.");
+    window.location.replace(destination);
+  } catch {
+    window.alert("Could not sign out. Please try again.");
+  }
+}
+
 /* ---------------- Live data fetched from PHP/MariaDB ---------------- */
 
 function useApiData() {
@@ -12,13 +22,16 @@ function useApiData() {
   const [error, setError] = useState(null);
 
   const fetchAll = () => {
-    return Promise.all([
-      fetch("categories.php").then(r => r.json()),
-      fetch("inventory.php").then(r => r.json()),
-      fetch("customers.php").then(r => r.json()),
-      fetch("rentals.php").then(r => r.json()),
-      fetch("deposits.php").then(r => r.json()),
-    ])
+    setError(null);
+    const endpoints = ["categories", "inventory", "customers", "rentals", "deposits"];
+    return Promise.all(endpoints.map(async endpoint => {
+      const response = await fetch(endpoint + ".php", { cache: "no-store" });
+      const rows = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(rows)) {
+        throw new Error("Could not load " + endpoint + ".");
+      }
+      return rows;
+    }))
       .then(([cat, inv, cus, ren, dep]) => {
         setCategories(cat);
         setInventory(inv);
@@ -29,7 +42,7 @@ function useApiData() {
       })
       .catch(err => {
         console.error(err);
-        setError("Could not load data from the server. Check that the PHP endpoints are uploaded and db_connect.php has the right credentials.");
+        setError(err.message);
         setLoading(false);
       });
   };
@@ -53,7 +66,7 @@ function Chip({ tone, children }) {
 
 function statusTone(s) {
   if (s === "Available" || s === "Full Refund" || s === "Done" || s === "Verified" || s === 1 || s === true) return "green";
-  if (s === "Rented" || s === "Held" || s === "Partial Refund") return "amber";
+  if (s === "Rented" || s === "Reserved" || s === "Pending" || s === "Held" || s === "Partial Refund") return "amber";
   if (s === "Maintenance" || s === "Forfeited" || s === "Overdue") return "rose";
   return "muted";
 }
@@ -200,6 +213,7 @@ const icons = {
   customers:   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c1-3.8 4-6 7.5-6s6.5 2.2 7.5 6"/></svg>,
   rentals:     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 7v10l9 4 9-4V7"/><path d="M12 11v10"/></svg>,
   deposits:    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18"/><circle cx="7.5" cy="14.5" r="1"/></svg>,
+  payments: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/><path d="M7 15h4"/></svg>,
   compatibility:<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>,
   reports:     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>,
   auditlogs:   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>,
@@ -212,6 +226,7 @@ const navItems = [
   { key:"customers",     label:"Customers" },
   { key:"rentals",       label:"Rentals" },
   { key:"deposits",      label:"Deposits" },
+  { key:"payments",      label:"Payments" },
   { key:"compatibility", label:"Compatibility" },
   { key:"reports",       label:"Reports" },
   { key:"auditlogs",     label:"Audit Logs" },
@@ -224,6 +239,7 @@ const pageMeta = {
   customers:     { title:"Customers" },
   rentals:       { title:"Rentals" },
   deposits:      { title:"Deposits" },
+  payments:      { title:"Payments" },
   compatibility: { title:"Compatibility" },
   reports:       { title:"Reports" },
   auditlogs:     { title:"Audit Logs" },

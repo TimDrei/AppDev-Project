@@ -1,6 +1,16 @@
 <?php
 session_start();
 include 'db_connect.php';
+header('Cache-Control: no-store');
+
+function startLoginSession(): void {
+    if (!session_regenerate_id(true)) {
+        http_response_code(500);
+        echo json_encode(["success" => false, "error" => "Unable to start your session."]);
+        exit;
+    }
+    $_SESSION = [];
+}
 
 $data = json_decode(file_get_contents("php://input"), true);
 $email = trim($data['email'] ?? '');
@@ -27,6 +37,7 @@ if ($loginAs === 'customer') {
         exit;
     }
 
+    startLoginSession();
     $_SESSION['customerID'] = $customer['CustomerID'];
     $_SESSION['role']       = 'customer';
     $conn->close();
@@ -60,6 +71,7 @@ if ($loginAs === 'shop') {
         exit;
     }
 
+    startLoginSession();
     $_SESSION['shopID'] = $shop['ShopID'];
     $_SESSION['role']       = 'shop';
     $conn->close();
@@ -85,6 +97,7 @@ if ($loginAs === 'superadmin') {
         exit;
     }
 
+    startLoginSession();
     $_SESSION['superAdminID'] = $admin['SuperAdminID'];
     $_SESSION['role']         = 'superadmin';
     $conn->close();

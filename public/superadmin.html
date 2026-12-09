@@ -118,6 +118,7 @@ function SuperAdminApp() {
           <div className={`pill ${view==="shops" ? "on":""}`} style={{cursor:"pointer"}} onClick={() => setView("shops")}>Shops</div>
           <div className={`pill ${view==="customers" ? "on":""}`} style={{cursor:"pointer"}} onClick={() => setView("customers")}>Customer Verification</div>
         </nav>
+        <button className="pill" style={{marginTop:"auto",cursor:"pointer"}} onClick={() => signOut("superadmin_login.html")}>Sign Out</button>
       </aside>
       <div className="main">
         <header className="topbar"><div className="topbar-inner"><div className="topbar-title">{view === "shops" ? "Shops" : "Customer Verification"}</div></div></header>
