@@ -104,6 +104,24 @@ function CustomerApp() {
       });
   }, []);
 
+  async function refreshRentalData() {
+    const [rentalResponse, inventoryResponse] = await Promise.all([
+      fetch('customer_data.php', {cache:'no-store'}),
+      fetch('inventory.php', {cache:'no-store'}),
+    ]);
+    if (!rentalResponse.ok || !inventoryResponse.ok) throw new Error('Unable to refresh rental data.');
+    const [data, items] = await Promise.all([rentalResponse.json(), inventoryResponse.json()]);
+    setRentals(data.rentals || []);
+    setAvailable(data.availableCount || 0);
+    setInventory(items.filter(item => Number(item.Archived) === 0));
+  }
+
+  useEffect(() => {
+    const refresh = () => refreshRentalData().catch(console.error);
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, []);
+
   function toggleCart(item) {
     const already = cartItems.some(c => c.SerialNumber === item.SerialNumber);
     fetch('cart.php', {
@@ -114,12 +132,23 @@ function CustomerApp() {
   }
 
   function clearCart() {
-    fetch('cart.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'clear' }) })
+    return fetch('cart.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'clear' }) })
       .then(() => setCartItems([]));
   }
 
-  const activeRentals   = rentals.filter(r => !r.ActualReturn);
-  const depositOnHold   = rentals.reduce((s, r) => s + (r.ActualReturn ? 0 : parseFloat(r.AmountHeld || 0)), 0);
+  const activeRentals = rentals.filter(
+    r => r.Status === 'Active' && !r.ActualReturn
+);
+
+const depositOnHold = rentals.reduce(
+    (s, r) => s + (
+        r.Status === 'Active' &&
+        !r.ActualReturn &&
+        r.RefundStatus === 'Held'
+            ? parseFloat(r.AmountHeld || 0)
+            : 0
+    ), 0
+);
 
   // Upcoming returns: active rentals due within 7 days
   const now = new Date();
@@ -141,14 +170,43 @@ function CustomerApp() {
   function notifLabel(r) {
     const amt = parseFloat(r.AmountHeld || 0).toLocaleString();
     if (r.RefundStatus === 'Full Refund')   return `Deposit ₱${amt} refunded for completed rental ID ${r.RentalID}`;
-    if (r.RefundStatus === 'Partial Refund') return `Partial deposit ₱${amt} refunded for rental ID ${r.RentalID}`;
+    if (r.RefundStatus === 'Partial Refund') return `Partial deposit refund recorded for rental ID ${r.RentalID}`;
     if (r.RefundStatus === 'Forfeited')      return `Deposit ₱${amt} forfeited for rental ID ${r.RentalID}`;
     return `Rental ID ${r.RentalID} returned — deposit review pending`;
   }
 
-  const allNotifications = rentals.flatMap(r => {
+ 
+const allNotifications = rentals.flatMap(r => {
     const items = [];
-    if (!r.ActualReturn) {
+
+    if (r.Status === 'Pending Payment') {
+        items.push({
+            id: 'pending-' + r.RentalID,
+            tone: 'amber',
+            date: new Date(r.DateOut),
+            text: `Payment for RNT-${r.RentalID} is awaiting shop verification.`,
+            time: 'Pending verification',
+            icon: icons.payments
+        });
+
+        return items;
+    }
+
+    if (r.Status === 'Rejected') {
+        items.push({
+            id: 'rejected-' + r.RentalID,
+            tone: 'rose',
+            date: new Date(r.DateOut),
+            text: `Payment for RNT-${r.RentalID} was rejected by the shop.${r.RejectionReason ? " " + r.RejectionReason : ""}`,
+            time: 'Payment rejected',
+            icon: icons.payments
+        });
+
+        return items;
+    }
+
+    if (!r.ActualReturn && r.Status === 'Active') {
+
       items.push({
         id: 'active-'+r.RentalID, tone: 'green', date: new Date(r.DateOut),
         text: `Rental ID ${r.RentalID} active — ${r.Item} currently out`,
@@ -435,8 +493,16 @@ function CustomerApp() {
                         <tr><td colSpan="5" style={{color:'var(--muted)',textAlign:'center',padding:24}}>No rentals yet.</td></tr>
                       )}
                       {rentals.slice(0,5).map(r => {
-                        const status = r.ActualReturn ? 'Returned' : (new Date(r.ExpectedBack) < now ? 'Overdue' : 'Active');
-                        const tone   = status==='Active'?'green':status==='Overdue'?'rose':'muted';
+                        const status =
+                                    r.Status === 'Pending Payment' ? 'Pending Payment' :
+                                    r.Status === 'Rejected' ? 'Rejected' :
+                                    r.ActualReturn ? 'Returned' :
+                                    new Date(r.ExpectedBack) < now ? 'Overdue' : 'Active';
+                        const tone =
+                                    status === 'Active' ? 'green' :
+                                    status === 'Pending Payment' ? 'amber' :
+                                    status === 'Rejected' ? 'rose' :
+                                    status === 'Overdue' ? 'rose' : 'muted';
                         return (
                           <tr key={r.RentalID}>
                             <td><span style={{color:'var(--amber)',fontFamily:"'IBM Plex Mono',monospace",fontSize:12}}>RNT-{r.RentalID}</span></td>
@@ -467,8 +533,17 @@ function CustomerApp() {
                       </thead>
                       <tbody>
                         {rentals.map(r => {
-                          const status = r.ActualReturn ? 'Returned' : (new Date(r.ExpectedBack) < now ? 'Overdue' : 'Active');
-                          const tone   = status==='Active'?'green':status==='Overdue'?'rose':'muted';
+                          const status =
+                                      r.Status === 'Pending Payment' ? 'Pending Payment' :
+                                      r.Status === 'Rejected' ? 'Rejected' :
+                                      r.ActualReturn ? 'Returned' :
+                                      new Date(r.ExpectedBack) < now ? 'Overdue' : 'Active';
+
+                                  const tone =
+                                      status === 'Active' ? 'green' :
+                                      status === 'Pending Payment' ? 'amber' :
+                                      status === 'Rejected' ? 'rose' :
+                                      status === 'Overdue' ? 'rose' : 'muted';
                           return (
                             <tr key={r.RentalID}>
                               <td><span style={{color:'var(--amber)',fontFamily:"'IBM Plex Mono',monospace",fontSize:12}}>RNT-{r.RentalID}</span></td>
@@ -489,7 +564,7 @@ function CustomerApp() {
 
           {!loading && page === 'catalog'   && <CustomerCatalog data={{inventory, categories: custCategories}} onRent={(item) => { setPreselectItems([item]); setPage('rent'); }} cartItems={cartItems} onToggleCart={toggleCart} />}
           {!loading && page === 'compat'    && <CustomerCompat  data={{inventory}} cartItems={cartItems} onToggleCart={toggleCart} />}
-          {!loading && page === 'rent'      && <CustomerRent    data={{inventory, categories: custCategories}} profile={profile} onSuccess={() => setPage('dashboard')} refetch={() => fetch('customer_data.php').then(r=>r.json()).then(d=>{setRentals(d.rentals||[]);setAvailable(d.availableCount||0);})} preselectItems={preselectItems} onConsumePreselect={() => setPreselectItems([])} clearCart={clearCart} />}
+          {!loading && page === 'rent'      && <CustomerRent    data={{inventory, categories: custCategories}} onSuccess={() => setPage('dashboard')} refetch={refreshRentalData} preselectItems={preselectItems} onConsumePreselect={() => setPreselectItems([])} clearCart={clearCart} />}
             {!loading && page === 'profile'   && <CustomerProfile profile={profile} rentals={rentals} onProfileUpdated={() => fetch('customer_data.php').then(r=>r.json()).then(d=>{setProfile(d.customer);setRentals(d.rentals||[]);setAvailable(d.availableCount||0);})} />}
         </main>
       </div>
@@ -804,7 +879,7 @@ function CustomerCompat({ data, cartItems, onToggleCart }) {
   );
 }
 
-function CustomerRent({ data, profile, onSuccess, refetch, preselectItems, onConsumePreselect, clearCart }) {
+function CustomerRent({ data, onSuccess, refetch, preselectItems, onConsumePreselect, clearCart }) {
   const { inventory, categories } = data;
   const available = inventory.filter(i => i.Status === 'Available' && !Number(i.Archived));
   const hasPreselect = Array.isArray(preselectItems) && preselectItems.length > 0;
@@ -832,6 +907,10 @@ function CustomerRent({ data, profile, onSuccess, refetch, preselectItems, onCon
   const [saving, setSaving]   = useState(false);
   const [refNum, setRefNum]   = useState(null);
   const [err, setErr]         = useState(null);
+  const [paymentShop, setPaymentShop] = useState(null);
+  const [paymentReference, setPaymentReference] = useState('');
+  const [paymentProof, setPaymentProof] = useState(null);
+  const [paymentLoading, setPaymentLoading] = useState(false);
 
     useEffect(() => {
     if (hasPreselect && onConsumePreselect) onConsumePreselect();
@@ -876,38 +955,139 @@ function CustomerRent({ data, profile, onSuccess, refetch, preselectItems, onCon
   }
   function inCart(item) { return cart.some(i => i.SerialNumber === item.SerialNumber); }
 
-  function getExpectedBack() {
-    const d = new Date();
-    d.setDate(d.getDate() + days);
-    return d.toISOString().split('T')[0];
-  }
+async function loadPayment() {
+    if (!agreed || cart.length === 0 || paymentLoading) return;
 
-  function submitRental() {
-    if (!profile || cart.length === 0) return;
+    setPaymentLoading(true);
+    setPaymentShop(null);
+    setErr(null);
+
+    try {
+        const shops = await Promise.all(
+            cart.map(async item => {
+                const response = await fetch(
+                    'customer_payment.php?serial=' +
+                    encodeURIComponent(item.SerialNumber),
+                    { cache: 'no-store' }
+                );
+
+                const result = await response.json().catch(() => ({}));
+
+                if (!response.ok || !result.success) {
+                    throw new Error(
+                        result.error || 'Unable to load payment settings.'
+                    );
+                }
+
+                return result.shop;
+            })
+        );
+
+        const shop = shops[0];
+
+        if (shops.some(s => s.ShopID !== shop.ShopID)) {
+            throw new Error(
+                'Please select equipment from only one shop per rental.'
+            );
+        }
+
+        setPaymentShop(shop);
+        setPaymentProof(null);
+        setStep(4);
+
+    } catch (error) {
+        setErr(error.message);
+    } finally {
+        setPaymentLoading(false);
+    }
+}
+
+
+async function submitPayment() {
+
+    if (saving) return;
+
+    if (!paymentShop?.PaymentQRPath) {
+        setErr('Shop has no payment QR code.');
+        return;
+    }
+
+    if (!paymentReference.trim()) {
+        setErr('Please enter a payment reference number.');
+        return;
+    }
+
+    if (!paymentProof) {
+        setErr('Please upload proof of payment.');
+        return;
+    }
+
+    if (paymentProof.size > 5 * 1024 * 1024) {
+        setErr('Maximum file size is 5 MB.');
+        return;
+    }
+
     setSaving(true);
     setErr(null);
-    fetch('rentals.php', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'create',
-        CustomerID: profile.CustomerID,
-        SerialNumbers: cart.map(i => i.SerialNumber),
-        SerialNumber: cart[0].SerialNumber,   // kept for backend compatibility
-        ExpectedBack: getExpectedBack(),
-        DepositAmount: totalDeposit,
-      }),
-    })
-      .then(r => r.json())
-      .then(res => {
-        setSaving(false);
-        if (res.success) { setRefNum(res.RentalID); setStep(4); refetch(); if (clearCart) clearCart(); }
-        else setErr(res.error || 'Something went wrong.');
-      })
-      .catch(() => { setSaving(false); setErr('Could not reach the server.'); });
-  }
 
-  const stepLabels = ['Select Equipment', 'Duration & Cost', 'Agreement', 'Submitted'];
+    try {
+        const tokenResponse = await fetch(
+            'payments.php?action=token',
+            { cache: 'no-store' }
+        );
+
+        const tokenData = await tokenResponse.json().catch(() => ({}));
+
+        if (!tokenResponse.ok || !tokenData.success || !tokenData.token) {
+            throw new Error(tokenData.error || 'Unable to initialize payment.');
+        }
+
+        const formData = new FormData();
+
+        formData.append('action', 'submit');
+        formData.append('csrf_token', tokenData.token);
+        formData.append('reference', paymentReference.trim());
+        formData.append('days', String(days));
+        formData.append('proof', paymentProof);
+
+        formData.append(
+            'serials',
+            JSON.stringify(cart.map(i => i.SerialNumber))
+        );
+
+        const response = await fetch('payments.php', {
+            method: 'POST',
+            body: formData
+        });
+
+        const result = await response.json().catch(() => ({}));
+
+        if (!response.ok || !result.success) {
+            throw new Error(
+                result.error || 'Payment submission failed.'
+            );
+        }
+
+        setRefNum(result.RentalID);
+        setStep(5);
+
+        if (refetch) refetch().catch(console.error);
+        if (clearCart) clearCart().catch(console.error);
+
+    } catch (error) {
+        setErr(error.message);
+    } finally {
+        setSaving(false);
+    }
+}
+
+  const stepLabels = [
+    'Select Equipment',
+    'Duration & Cost',
+    'Agreement',
+    'Payment',
+    'Submitted'
+];
   const stepStyle = (s) => ({
     display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5,
     fontWeight: step === s ? 600 : 400,
@@ -1109,21 +1289,124 @@ function CustomerRent({ data, profile, onSuccess, refetch, preselectItems, onCon
             {err && <div style={{color:'var(--rose)',fontSize:12.5,marginBottom:10}}>{err}</div>}
             <div style={{display:'flex',gap:8}}>
               <button onClick={() => setStep(2)} style={{...buttonStyle,background:'var(--card-hover)',color:'var(--text)',flex:1}}>Back</button>
-              <button disabled={!agreed || saving} onClick={submitRental} style={{...buttonStyle,flex:2,opacity:agreed ? 1 : 0.4}}>
-                {saving ? 'Submitting…' : 'Submit Rental Request'}
+              <button disabled={!agreed || paymentLoading}
+                      onClick={loadPayment}
+                      style={{...buttonStyle,flex:2,opacity:agreed ? 1 : 0.4}}
+>                      {paymentLoading ? 'Loading Payment...' : 'Proceed to Payment'}
               </button>
             </div>
           </>
         )}
 
-        {/* Step 4 — Confirmation */}
-        {step === 4 && (
+{/* Step 4 — Payment */}
+{step === 4 && (
+    <>
+        <h2>Payment</h2>
+
+        <p style={{color:'var(--muted)',fontSize:13}}>
+            Demonstration payment only. Do not send real money.
+        </p>
+
+        <div style={{
+            background:'var(--card-hover)',
+            border:'1px solid var(--line)',
+            borderRadius:10,
+            padding:18,
+            marginBottom:20
+        }}>
+            <p>Rental Duration: {days} day(s)</p>
+            <p>Rental Fee: ₱{totalCost.toLocaleString()}</p>
+            <p>Refundable Deposit: ₱{totalDeposit.toLocaleString()}</p>
+
+            <hr style={{border:'1px solid var(--line)'}} />
+
+            <h2 style={{color:'var(--amber)'}}>
+                Total: ₱{(totalCost + totalDeposit).toLocaleString()}
+            </h2>
+        </div>
+
+        <div style={{
+            textAlign:'center',
+            padding:20,
+            border:'1px solid var(--line)',
+            borderRadius:12,
+            marginBottom:20
+        }}>
+            <h3>{paymentShop?.ShopName}</h3>
+
+            {paymentShop?.PaymentQRPath ? (
+                <img
+                    src={paymentShop.PaymentQRPath}
+                    alt="Demonstration Payment QR Code"
+                    style={{
+                        width:240,
+                        maxWidth:'100%',
+                        borderRadius:10
+                    }}
+                />
+            ) : (
+                <p style={{color:'var(--rose)'}}>
+                    This shop has no payment QR code configured.
+                </p>
+            )}
+        </div>
+
+        <FormField label="Payment Reference Number">
+            <input
+                style={inputStyle}
+                value={paymentReference}
+                maxLength={100}
+                disabled={saving}
+                placeholder="Enter simulated reference number"
+                onChange={e => setPaymentReference(e.target.value)}
+            />
+        </FormField>
+
+        <FormField label="Proof of Payment">
+            <input
+                type="file"
+                accept="image/png,image/jpeg"
+                disabled={saving}
+                style={inputStyle}
+                onChange={e => setPaymentProof(e.target.files[0] || null)}
+            />
+        </FormField>
+
+        <div style={{display:'flex',gap:8}}>
+            <button
+                onClick={() => { setErr(null); setStep(3); }}
+                disabled={saving}
+                style={{
+                    ...buttonStyle,
+                    background:'var(--card-hover)',
+                    color:'var(--text)',
+                    flex:1
+                }}
+            >
+                Back
+            </button>
+
+            <button
+                disabled={saving || !paymentShop?.PaymentQRPath || !paymentReference.trim() || !paymentProof}
+                onClick={submitPayment}
+                style={{...buttonStyle, flex:2}}
+            >
+                {saving ? 'Submitting...' : 'Submit Payment'}
+            </button>
+        </div>
+
+        {err && <p style={{color:'var(--rose)',fontSize:13}}>{err}</p>}
+    </>
+)}
+
+        {/* Step 5 — Confirmation */}
+        {step === 5 && (
           <div style={{textAlign:'center',padding:'20px 0'}}>
             <div style={{width:56,height:56,borderRadius:'50%',background:'rgba(74,222,128,0.12)',display:'flex',alignItems:'center',justifyContent:'center',margin:'0 auto 16px'}}>
               <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--green)" strokeWidth="2.2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
             </div>
-            <div style={{fontFamily:"'Space Grotesk',sans-serif",fontWeight:700,fontSize:18,marginBottom:8}}>Request Submitted!</div>
-            <div style={{fontSize:13,color:'var(--muted)',marginBottom:16}}>Your reference number is</div>
+            <div style={{fontFamily:"'Space Grotesk',sans-serif",fontWeight:700,fontSize:18,marginBottom:8}}>Payment Submitted!</div>
+            <div style={{fontSize:13,color:'var(--muted)',marginBottom:16}}>Pending shop verification. Your rental reference is</div>
             <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:18,color:'var(--amber)',fontWeight:600,marginBottom:20}}>
               RNT-{refNum}
             </div>

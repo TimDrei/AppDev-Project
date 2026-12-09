@@ -1,7 +1,9 @@
 function Dashboard({ data, setPage, setRentalFilter }) {
   const { inventory, rentals, deposits, categories } = data;
   const [showAllActivity, setShowAllActivity] = useState(false);
-  const activeRentals = rentals.filter(r => !r.ActualReturn);
+  const activeRentals = rentals.filter(
+    r => r.Status === "Active" && !r.ActualReturn
+);
   const returned      = rentals.filter(r => !!r.ActualReturn);
   const now           = new Date();
   const overdueList   = activeRentals.filter(r => new Date(r.ExpectedBack) < now);
@@ -28,7 +30,7 @@ function Dashboard({ data, setPage, setRentalFilter }) {
   const allActivity = [...rentals]
     .sort((a, b) => new Date(b.DateOut) - new Date(a.DateOut))
     .map(r => ({
-      label: r.ActualReturn ? "Rental Returned" : "Rental Created",
+      label: r.ActualReturn ? "Rental Returned" : r.Status === "Pending Payment" ? "Payment Pending" : r.Status === "Rejected" ? "Payment Rejected" : "Rental Created",
       sub:   `${r.Item} · ${r.Customer}`,
       date:  fmtDate(r.ActualReturn || r.DateOut),
       tone:  r.ActualReturn ? "green" : "amber",
@@ -261,7 +263,7 @@ function InventoryPage({ data, categoryFilter, setCategoryFilter }) {
   const [formError, setFormError] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
   const PAGE_SIZE = 10;
-  const statuses = ["All","Available","Rented","Maintenance","Archived"];
+  const statuses = ["All","Available","Reserved","Rented","Maintenance","Archived"];
   const categoryOptions = ["All", ...categories.map(c => c.CategoryName)];
   const rows = inventory.filter(i => {
     const isArchived = Number(i.Archived) === 1;
@@ -444,7 +446,7 @@ function InventoryPage({ data, categoryFilter, setCategoryFilter }) {
                         >
                           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                         </span>
-                        {i.Status !== "Rented" && (
+                        {i.Status !== "Rented" && i.Status !== "Reserved" && (
                           <span
                             title="Archive item"
                             style={{cursor:"pointer", color:"var(--rose)", display:"flex", alignItems:"center"}}
@@ -628,7 +630,8 @@ function InventoryPage({ data, categoryFilter, setCategoryFilter }) {
               </select>
             </FormField>
             <FormField label="Status">
-              <select style={inputStyle} value={editForm.Status} onChange={e => setEditForm({...editForm, Status:e.target.value})}>
+              <select style={inputStyle} value={editForm.Status} disabled={editingItem.Status === "Reserved"} onChange={e => setEditForm({...editForm, Status:e.target.value})}>
+                {editingItem.Status === "Reserved" && <option disabled>Reserved</option>}
                 <option>Available</option><option>Rented</option><option>Maintenance</option>
               </select>
             </FormField>
@@ -782,13 +785,14 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
   const [selectedRental, setSelectedRental] = useState(null);
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 15;
-  const filters = ["All","On Loan","Returned"];
+  const filters = ["All","On Loan","Returned","Pending Payment","Rejected"];
 
   const availableItems = inventory.filter(i => i.Status === "Available");
   const q = search.trim().toLowerCase();
   useEffect(() => { setPage(1); }, [rentalFilter, search]);
   const rows = rentals.filter(r => {
-    if (rentalFilter !== "All" && !(rentalFilter === "On Loan" ? !r.ActualReturn : !!r.ActualReturn)) {
+    const status = r.ActualReturn ? "Returned" : r.Status === "Active" ? "On Loan" : r.Status;
+    if (rentalFilter !== "All" && rentalFilter !== status) {
       return false;
     }
     if (!q) return true;
@@ -889,14 +893,15 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
                 <td className="mono-cell">{r.ActualReturn ? fmtDate(r.ActualReturn) : "—"}</td>
                 <td>
                   {(() => {
-                    const isOverdue = !r.ActualReturn && new Date(r.ExpectedBack) < new Date();
-                    const label = r.ActualReturn ? "Returned" : isOverdue ? "Overdue" : "On loan";
-                    const tone  = isOverdue ? "rose" : statusTone(r.ActualReturn ? "Done" : "Rented");
+                    const isActive = r.Status === "Active" && !r.ActualReturn;
+                    const isOverdue = isActive && new Date(r.ExpectedBack) < new Date();
+                    const label = r.ActualReturn ? "Returned" : isOverdue ? "Overdue" : isActive ? "On loan" : r.Status;
+                    const tone = isOverdue || label === "Rejected" ? "rose" : label === "Pending Payment" ? "amber" : statusTone(r.ActualReturn ? "Done" : isActive ? "Rented" : label);
                     return <Chip tone={tone}>{label}</Chip>;
                   })()}
                 </td>
                 <td onClick={e => e.stopPropagation()}>
-                  {!r.ActualReturn && (
+                  {r.Status === "Active" && !r.ActualReturn && (
                     <span
                       style={{fontSize:11.5, color:"var(--amber)", cursor:"pointer", fontWeight:600}}
                       onClick={() => { setReturningId(r.RentalID); setFormError(null); }}
@@ -986,7 +991,7 @@ function DepositsPage({ data }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 15;
-  const filters = ["All","Held","Full Refund","Partial Refund","Forfeited"];
+  const filters = ["All","Pending","Held","Full Refund","Partial Refund","Forfeited","Not Collected"];
   const q = search.trim().toLowerCase();
   useEffect(() => { setPage(1); }, [filter, search]);
   const rows = deposits.filter(d => {
@@ -1249,13 +1254,14 @@ function CompatibilityPage({ data }) {
 
 function ReportsPage({ data }) {
   const { rentals, customers, inventory, categories } = data;
-  const returned = rentals.filter(r => !!r.ActualReturn);
+  const actualRentals = rentals.filter(r => r.Status === "Active" || r.ActualReturn);
+  const returned = actualRentals.filter(r => !!r.ActualReturn);
   const [showAllCustomers, setShowAllCustomers] = useState(false);
   const [selectedKpi, setSelectedKpi] = useState(null);
 
   // Revenue: sum of deposits for returned rentals (approximation from deposits via rental join)
   // We'll count rental days × use deposit as proxy since we don't have RentalRate in the data
-  const totalRentals = rentals.length;
+  const totalRentals = actualRentals.length;
   const avgDuration = returned.length === 0 ? 0 : (
     returned.reduce((sum, r) => {
       const days = Math.max(1, Math.round((new Date(r.ActualReturn) - new Date(r.DateOut)) / 86400000));
@@ -1271,7 +1277,7 @@ function ReportsPage({ data }) {
   inventory.forEach(i => { itemCategory[i.ItemName] = i.CategoryName; });
 
   const itemCounts = {};
-  rentals.forEach(r => {
+  actualRentals.forEach(r => {
     r.Item.split(", ").forEach(name => {
       itemCounts[name] = (itemCounts[name] || 0) + 1;
     });
@@ -1288,7 +1294,7 @@ function ReportsPage({ data }) {
 
   // Customer activity, latest 4 shown, full list available via "View All"
   const custCounts = {};
-  rentals.forEach(r => { custCounts[r.Customer] = (custCounts[r.Customer] || 0) + 1; });
+  actualRentals.forEach(r => { custCounts[r.Customer] = (custCounts[r.Customer] || 0) + 1; });
   const topCustomers = Object.entries(custCounts).sort((a,b) => b[1]-a[1]);
   const recentCustomers = topCustomers.slice(0,7);
 
@@ -1451,7 +1457,14 @@ function AuditLogsPage({ data }) {
   // Build synthetic audit log from real data
   const logs = [];
   rentals.forEach(r => {
-    logs.push({ action:"Rental Created", detail:`${r.Item} rented to ${r.Customer}`, date: r.DateOut, type:"rental" });
+    const pending = r.Status === "Pending Payment";
+    const rejected = r.Status === "Rejected";
+    logs.push({
+      action: pending ? "Payment Pending" : rejected ? "Payment Rejected" : "Rental Created",
+      detail: pending || rejected ? `${r.Item} requested by ${r.Customer}` : `${r.Item} rented to ${r.Customer}`,
+      date: r.DateOut,
+      type: pending || rejected ? "payment" : "rental"
+    });
     if (r.ActualReturn) {
       logs.push({ action:"Rental Returned", detail:`${r.Item} returned by ${r.Customer}`, date: r.ActualReturn, type:"rental" });
     }
@@ -1645,3 +1658,725 @@ function AuditLogsPage({ data }) {
     </>
   );
 }
+
+
+function PaymentsPage({ data }) {
+  const [tab, setTab] = useState("Transactions");
+  const [shop, setShop] = useState(null);
+  const [qrFile, setQrFile] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const fileInput = useRef(null);
+
+  // Load current shop payment settings
+  const loadSettings = async () => {
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch("shop_payment.php", {
+        cache: "no-store"
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(
+          result.error || "Unable to load settings."
+        );
+      }
+
+      setShop(result.shop);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSettings();
+  }, []);
+
+  // Preview selected image
+  useEffect(() => {
+    if (!qrFile) {
+      setPreview(null);
+      return;
+    }
+
+    const url = URL.createObjectURL(qrFile);
+    setPreview(url);
+
+    return () => URL.revokeObjectURL(url);
+  }, [qrFile]);
+
+  // Upload or replace QR code
+  const uploadQR = async (e) => {
+    e.preventDefault();
+    setError("");
+    setMessage("");
+
+    if (!qrFile) {
+      setError("Please select a QR code image.");
+      return;
+    }
+
+    if (!["image/jpeg", "image/png"].includes(qrFile.type)) {
+      setError("Only JPG and PNG images are allowed.");
+      return;
+    }
+
+    if (qrFile.size > 5 * 1024 * 1024) {
+      setError("Maximum file size is 5 MB.");
+      return;
+    }
+
+    setSaving(true);
+
+    const body = new FormData();
+    body.append("qrCode", qrFile);
+
+    try {
+      const response = await fetch("shop_payment.php", {
+        method: "POST",
+        body
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Upload failed.");
+      }
+
+      setShop(previous => ({
+        ...previous,
+        PaymentQRPath: result.PaymentQRPath
+      }));
+
+      setQrFile(null);
+
+      if (fileInput.current) {
+        fileInput.current.value = "";
+      }
+
+      setMessage(result.message);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Delete saved QR code
+  const deleteQR = async () => {
+    setConfirmDelete(false);
+    setSaving(true);
+    setError("");
+    setMessage("");
+
+    try {
+      const response = await fetch("shop_payment.php", {
+        method: "DELETE"
+      });
+
+      const result = await response.json();
+
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Delete failed.");
+      }
+
+      setShop(previous => ({
+        ...previous,
+        PaymentQRPath: null
+      }));
+
+      setQrFile(null);
+
+      if (fileInput.current) {
+        fileInput.current.value = "";
+      }
+
+      setMessage(result.message);
+
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const panelStyle = {
+    background: "var(--card)",
+    border: "1px solid var(--line)",
+    borderRadius: 14,
+    padding: 22
+  };
+
+  return (
+    <>
+      {/* Payment navigation tabs */}
+      <div className="pill-row" style={{marginBottom:20}}>
+        {["Transactions", "Payment Settings"].map(t => (
+          <div
+            key={t}
+            className={`pill ${tab === t ? "on" : ""}`}
+            onClick={() => setTab(t)}
+          >
+            {t}
+          </div>
+        ))}
+      </div>
+
+      {/* Transactions tab */}
+      {tab === "Transactions" && <PaymentTransactions data={data} />}
+      {/* Payment Settings tab */}
+      {tab === "Payment Settings" && (
+        <div style={{...panelStyle, maxWidth:520}}>
+
+          <h2 style={{marginTop:0}}>
+            Manage Payment QR Code
+          </h2>
+
+          <p style={{
+            color:"var(--muted)",
+            fontSize:13,
+            lineHeight:1.6
+          }}>
+            Upload or replace the demonstration QR code
+            displayed during customer checkout.
+            Use simulated payments only.
+          </p>
+
+          {loading && <p>Loading settings...</p>}
+
+          {shop && (
+            <form onSubmit={uploadQR}>
+
+              <FormField label="Shop Name">
+                <input
+                  style={inputStyle}
+                  value={shop.ShopName}
+                  readOnly
+                />
+              </FormField>
+
+              <FormField label="Payment QR Code">
+
+                <div style={{
+                  minHeight:250,
+                  border:"1px dashed var(--line)",
+                  borderRadius:12,
+                  display:"flex",
+                  flexDirection:"column",
+                  alignItems:"center",
+                  justifyContent:"center",
+                  padding:20,
+                  marginBottom:14
+                }}>
+
+                  {preview || shop.PaymentQRPath ? (
+                    <>
+                      <img
+                        src={preview || shop.PaymentQRPath}
+                        alt="Shop demonstration QR code"
+                        style={{
+                          width:220,
+                          maxWidth:"100%",
+                          maxHeight:300,
+                          objectFit:"contain",
+                          borderRadius:8
+                        }}
+                      />
+
+                      <div style={{marginTop:12}}>
+                        <Chip tone={preview ? "amber" : "green"}>
+                          {preview
+                            ? "Unsaved Preview"
+                            : "QR Code Configured"}
+                        </Chip>
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{
+                      textAlign:"center",
+                      color:"var(--muted)"
+                    }}>
+                      <div style={{
+                        width:42,
+                        margin:"0 auto 12px"
+                      }}>
+                        {icons.payments}
+                      </div>
+
+                      No QR code uploaded
+                    </div>
+                  )}
+
+                </div>
+
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept="image/png,image/jpeg"
+                  style={inputStyle}
+                  disabled={saving}
+                  onChange={e => {
+                    setQrFile(e.target.files[0] || null);
+                    setMessage("");
+                    setError("");
+                  }}
+                />
+
+                <p style={{
+                  fontSize:11.5,
+                  color:"var(--muted)"
+                }}>
+                  Accepted formats: JPG and PNG.
+                  Maximum size: 5 MB.
+                </p>
+
+              </FormField>
+
+              {/* Upload or replace button */}
+              <button
+                type="submit"
+                style={{
+                  ...buttonStyle,
+                  opacity:saving || !qrFile ? 0.5 : 1
+                }}
+                disabled={saving || !qrFile}
+              >
+                {saving
+                  ? "Processing..."
+                  : shop.PaymentQRPath
+                    ? "Replace QR Code"
+                    : "Upload QR Code"}
+              </button>
+
+              {/* Cancel selected image */}
+              {qrFile && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  style={{
+                    ...buttonStyle,
+                    background:"var(--card-hover)",
+                    color:"var(--text)",
+                    border:"1px solid var(--line)"
+                  }}
+                  onClick={() => {
+                    setQrFile(null);
+
+                    if (fileInput.current) {
+                      fileInput.current.value = "";
+                    }
+
+                    setError("");
+                  }}
+                >
+                  Cancel Selection
+                </button>
+              )}
+
+              {/* Delete existing QR code */}
+              {shop.PaymentQRPath && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  style={{
+                    ...buttonStyle,
+                    background:"transparent",
+                    border:"1px solid var(--rose)",
+                    color:"var(--rose)",
+                    marginTop:10
+                  }}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  Delete QR Code
+                </button>
+              )}
+
+            </form>
+          )}
+
+          {error && (
+            <p role="alert" style={{
+              color:"var(--rose)",
+              fontSize:13,
+              marginTop:14
+            }}>
+              {error}
+            </p>
+          )}
+
+          {message && (
+            <p role="status" style={{
+              color:"var(--green)",
+              fontSize:13,
+              marginTop:14
+            }}>
+              {message}
+            </p>
+          )}
+
+        </div>
+      )}
+
+      {/* Delete confirmation */}
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete Payment QR Code"
+          message="Are you sure you want to remove the shop's payment QR code?"
+          confirmLabel="Delete QR Code"
+          confirmTone="rose"
+          onConfirm={deleteQR}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
+
+    </>
+  );
+}
+
+function PaymentTransactions({ data }) {
+    const [payments, setPayments] = useState([]);
+    const [receiptError, setReceiptError] = useState(false);
+    const [loading, setLoading] = useState(true);
+    const [selected, setSelected] = useState(null);
+    const [filter, setFilter] = useState("All");
+    const [reason, setReason] = useState("");
+    const [error, setError] = useState("");
+    const [message, setMessage] = useState("");
+    const [saving, setSaving] = useState(false);
+
+    async function loadPayments() {
+        setLoading(true);
+        setError("");
+
+        try {
+            const response = await fetch(
+                "payments.php?action=list",
+                { cache: "no-store" }
+            );
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.error || "Unable to load payments.");
+            }
+
+            setPayments(Array.isArray(result.payments) ? result.payments : []);
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setLoading(false);
+        }
+    }
+
+    useEffect(() => {
+        loadPayments();
+    }, []);
+
+    async function processPayment(action) {
+        if (saving || !selected) return;
+
+        if (action === "reject" && !reason.trim()) {
+            setError("Please enter a rejection reason.");
+            return;
+        }
+
+        setSaving(true);
+        setError("");
+        setMessage("");
+
+        try {
+            const tokenResponse = await fetch(
+                "payments.php?action=token",
+                { cache: "no-store" }
+            );
+
+            const tokenData = await tokenResponse.json();
+
+            if (!tokenResponse.ok || !tokenData.success) {
+                throw new Error("Unable to initialize request.");
+            }
+
+            const body = new FormData();
+
+            body.append("action", action);
+            body.append("csrf_token", tokenData.token);
+            body.append("payment_id", selected.PaymentID);
+            body.append("reason", reason.trim());
+
+            const response = await fetch("payments.php", {
+                method: "POST",
+                body
+            });
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                throw new Error(result.error || "Request failed.");
+            }
+
+            setSelected(null);
+            setReason("");
+            setMessage(result.message);
+
+            await loadPayments();
+
+            if (data?.refetch) data.refetch();
+
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    const money = value =>
+        "₱" + Number(value || 0).toLocaleString("en-PH", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        });
+
+    const rows = payments.filter(p =>
+        filter === "All" || p.PaymentStatus === filter
+    );
+
+    const tone = status =>
+        status === "Verified" ? "green" :
+        status === "Rejected" ? "rose" : "amber";
+
+    return (
+        <>
+            <div className="cards-grid" style={{marginBottom:22}}>
+                {["Pending", "Verified", "Rejected"].map(status => (
+                    <div className="stat-card" key={status}>
+                        <div className="lab">{status} Payments</div>
+                        <div className="num" style={{
+                            color: `var(--${tone(status)})`
+                        }}>
+                            {payments.filter(
+                                p => p.PaymentStatus === status
+                            ).length}
+                        </div>
+                    </div>
+                ))}
+            </div>
+
+            <div className="section-head">
+                <h2>Payment Transactions</h2>
+                <button
+                    style={{...buttonStyle, width:"auto", padding:"8px 16px"}}
+                    onClick={loadPayments}
+                    disabled={loading}
+                >
+                    Refresh
+                </button>
+            </div>
+
+            <div className="pill-row" style={{marginBottom:16}}>
+                {["All", "Pending", "Verified", "Rejected"].map(s => (
+                    <div
+                        key={s}
+                        className={`pill ${filter === s ? "on" : ""}`}
+                        onClick={() => setFilter(s)}
+                    >
+                        {s}
+                    </div>
+                ))}
+            </div>
+
+            {message && (
+                <p style={{color:"var(--green)"}}>{message}</p>
+            )}
+
+            {error && !selected && (
+                <p style={{color:"var(--rose)"}}>{error}</p>
+            )}
+
+            <Frame>
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Payment ID</th>
+                            <th>Rental ID</th>
+                            <th>Customer</th>
+                            <th>Rental Fee</th>
+                            <th>Deposit</th>
+                            <th>Total</th>
+                            <th>Reference</th>
+                            <th>Status</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+
+                    <tbody>
+                        {loading && (
+                            <tr>
+                                <td colSpan="9" style={{textAlign:"center",padding:24}}>
+                                    Loading payments...
+                                </td>
+                            </tr>
+                        )}
+
+                        {!loading && rows.length === 0 && (
+                            <tr>
+                                <td colSpan="9" style={{textAlign:"center",padding:24}}>
+                                    No payment transactions found.
+                                </td>
+                            </tr>
+                        )}
+
+                        {!loading && rows.map(p => (
+                            <tr key={p.PaymentID}>
+                                <td>PAY-{p.PaymentID}</td>
+                                <td>RNT-{p.RentalID}</td>
+                                <td>{p.Customer}</td>
+                                <td>{money(p.RentalAmount)}</td>
+                                <td>{money(p.DepositAmount)}</td>
+                                <td>{money(p.TotalAmount)}</td>
+                                <td>{p.ReferenceNumber}</td>
+                                <td>
+                                    <Chip tone={tone(p.PaymentStatus)}>
+                                        {p.PaymentStatus}
+                                    </Chip>
+                                </td>
+                                <td>
+                                    <button
+                                        style={{
+                                            ...buttonStyle,
+                                            width:"auto",
+                                            padding:"6px 12px",
+                                            marginTop:0
+                                        }}
+                                        onClick={() => {
+                                            setReceiptError(false);
+                                            setSelected(p);
+                                            setReason("");
+                                            setError("");
+                                        }}
+                                    >
+                                        View
+                                    </button>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </Frame>
+
+            {selected && (
+                <Modal
+                    title={`Payment PAY-${selected.PaymentID}`}
+                    width={560}
+                    onClose={() => {
+                        if (!saving) {
+                            setSelected(null);
+                            setError("");
+                        }
+                    }}
+                >
+                    <p>Customer: {selected.Customer}</p>
+                    <p>Rental: RNT-{selected.RentalID}</p>
+                    <p>Rental Fee: {money(selected.RentalAmount)}</p>
+                    <p>Refundable Deposit: {money(selected.DepositAmount)}</p>
+
+                    <h2 style={{color:"var(--amber)"}}>
+                        Total: {money(selected.TotalAmount)}
+                    </h2>
+
+                    <p>Reference: {selected.ReferenceNumber}</p>
+
+                    <Chip tone={tone(selected.PaymentStatus)}>
+                        {selected.PaymentStatus}
+                    </Chip>
+
+                    <h3 style={{marginTop:20}}>Proof of Payment</h3>
+
+                    {receiptError ? (
+                        <p style={{color:"var(--rose)"}}>Payment receipt unavailable.</p>
+                    ) : <img
+                        onError={() => setReceiptError(true)}
+                        src={`payments.php?action=proof&id=${selected.PaymentID}`}
+                        alt="Uploaded proof of payment"
+                        style={{
+                            width:"100%",
+                            maxHeight:350,
+                            objectFit:"contain",
+                            borderRadius:10,
+                            border:"1px solid var(--line)"
+                        }}
+                    />}
+
+                    {selected.RejectionReason && (
+                        <p style={{color:"var(--rose)"}}>
+                            Reason: {selected.RejectionReason}
+                        </p>
+                    )}
+
+                    {selected.PaymentStatus === "Pending" && (
+                        <>
+                            <p style={{fontSize:12,color:"var(--muted)"}}>
+                                Demonstration payments only.
+                            </p>
+
+                            <FormField label="Rejection Reason (if rejecting)">
+                                <textarea
+                                    style={inputStyle}
+                                    value={reason}
+                                    maxLength={255}
+                                    onChange={e => setReason(e.target.value)}
+                                    placeholder="Enter rejection reason"
+                                />
+                            </FormField>
+
+                            <div style={{display:"flex",gap:10}}>
+                                <button
+                                    disabled={saving}
+                                    style={{
+                                        ...buttonStyle,
+                                        background:"var(--rose)",
+                                        color:"#fff"
+                                    }}
+                                    onClick={() => processPayment("reject")}
+                                >
+                                    Reject Payment
+                                </button>
+
+                                <button
+                                    disabled={saving}
+                                    style={{
+                                        ...buttonStyle,
+                                        background:"var(--green)",
+                                        color:"#fff"
+                                    }}
+                                    onClick={() => {
+                                        if (window.confirm("Verify this simulated payment?")) {
+                                            processPayment("verify");
+                                        }
+                                    }}
+                                >
+                                    {saving ? "Processing..." : "Approve Payment"}
+                                </button>
+                            </div>
+                        </>
+                    )}
+
+                    {error && (
+                        <p style={{color:"var(--rose)"}}>{error}</p>
+                    )}
+                </Modal>
+            )}
+        </>
+    );
+}
+
