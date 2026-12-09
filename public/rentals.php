@@ -20,6 +20,9 @@ if (
 
 $shopID = (int) $_SESSION['shopID'];
 $method = $_SERVER['REQUEST_METHOD'];
+$dailyPenalty = filter_var(getenv('SNAPVAULT_LATE_FEE_PHP'), FILTER_VALIDATE_INT, [
+    'options' => ['default' => 100, 'min_range' => 0, 'max_range' => 1000000]
+]);
 
 if ($method === 'GET') {
     $stmt = $conn->prepare("
@@ -32,7 +35,11 @@ if ($method === 'GET') {
                 'SerialNumber', i.SerialNumber
             )) AS ItemDetails,
             r.DateOut, r.ExpectedBack,
-            r.ActualReturn, r.Status
+            r.ActualReturn, r.Status,
+            COALESCE(CEIL(GREATEST(0, TIMESTAMPDIFF(SECOND, r.ExpectedBack,
+                COALESCE(r.ActualReturn, NOW()))) / 86400), 0) AS LateDays,
+            (SELECT MAX(d.AmountHeld) FROM Deposits d
+             WHERE d.RentalID = r.RentalID AND d.RefundStatus = 'Held') AS HeldDeposit
         FROM Rentals r
         JOIN Customers c ON r.CustomerID = c.CustomerID
         JOIN Rental_Items ri ON ri.RentalID = r.RentalID
@@ -54,6 +61,7 @@ if ($method === 'GET') {
         $row['ItemDetails'] = json_decode(
             $row['ItemDetails'], true
         );
+        $row['LateFeeDailyRate'] = $dailyPenalty;
     }
 
     unset($row);
@@ -94,7 +102,7 @@ if ($action === 'return') {
 
     try {
         $stmt = $conn->prepare("
-            SELECT Status, ActualReturn
+            SELECT Status, ActualReturn, ExpectedBack
             FROM Rentals
             WHERE RentalID = ?
             FOR UPDATE
@@ -163,6 +171,17 @@ if ($action === 'return') {
             );
         }
 
+        // Use the same database timestamp to price the fee and record the return.
+        $stmt = $conn->prepare("
+            SELECT NOW() AS ReturnedAt,
+                   COALESCE(CEIL(GREATEST(0, TIMESTAMPDIFF(SECOND, ?, NOW())) / 86400), 0) AS LateDays
+        ");
+        $stmt->bind_param("s", $rental['ExpectedBack']);
+        $stmt->execute();
+        $return = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $lateDays = (int) $return['LateDays'];
+
         foreach ($items as $item) {
             $inventoryID = (int)$item['InventoryID'];
 
@@ -180,28 +199,52 @@ if ($action === 'return') {
         }
 
         $stmt = $conn->prepare("
-            UPDATE Deposits
-            SET RefundStatus = ?
-            WHERE RentalID = ?
-            AND RefundStatus = 'Held'
+            SELECT DepositID, AmountHeld FROM Deposits
+            WHERE RentalID = ? AND RefundStatus = 'Held'
+            FOR UPDATE
         ");
-
-        $stmt->bind_param("si", $refundStatus, $rentalID);
+        $stmt->bind_param("i", $rentalID);
         $stmt->execute();
-
-        if ($payment && $stmt->affected_rows !== 1) {
-            throw new RuntimeException("Held deposit not found.");
-        }
+        $heldDeposits = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
+
+        if (count($heldDeposits) > 1 || ($payment && !$heldDeposits)) {
+            throw new RuntimeException("Expected one held deposit.");
+        }
+
+        $lateFee = 0;
+        $remainingDeposit = 0;
+        if ($heldDeposits) {
+            $deposit = $heldDeposits[0];
+            $heldCents = max(0, (int) round((float) $deposit['AmountHeld'] * 100));
+            $feeCents = min($heldCents, $lateDays * $dailyPenalty * 100);
+            $lateFee = $feeCents / 100;
+            $remainingDeposit = ($heldCents - $feeCents) / 100;
+
+            if ($feeCents > 0 && $feeCents === $heldCents) {
+                $refundStatus = 'Forfeited';
+            } elseif ($feeCents > 0 && $refundStatus === 'Full Refund') {
+                $refundStatus = 'Partial Refund';
+            }
+
+            $stmt = $conn->prepare("
+                UPDATE Deposits
+                SET RefundStatus = ?, LateDays = ?, LateFeeDailyRate = ?, LateFeeAmount = ?
+                WHERE DepositID = ?
+            ");
+            $stmt->bind_param("siddi", $refundStatus, $lateDays, $dailyPenalty, $lateFee, $deposit['DepositID']);
+            $stmt->execute();
+            $stmt->close();
+        }
 
         $stmt = $conn->prepare("
             UPDATE Rentals
-            SET ActualReturn = NOW(),
+            SET ActualReturn = ?,
                 Status = 'Completed'
             WHERE RentalID = ?
         ");
 
-        $stmt->bind_param("i", $rentalID);
+        $stmt->bind_param("si", $return['ReturnedAt'], $rentalID);
         $stmt->execute();
         $stmt->close();
 
@@ -209,7 +252,11 @@ if ($action === 'return') {
 
         respond([
             "success" => true,
-            "message" => "Rental returned successfully."
+            "message" => "Rental returned successfully.",
+            "LateDays" => $lateDays,
+            "LateFeeAmount" => $lateFee,
+            "RemainingDeposit" => $remainingDeposit,
+            "RefundStatus" => $heldDeposits ? $refundStatus : null
         ]);
 
     } catch (Throwable $e) {

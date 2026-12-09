@@ -1671,6 +1671,13 @@ function CustomerProfile({ profile, rentals, onProfileUpdated }) {
               </div>
               <Chip tone={depTone(selectedDeposit.RefundStatus)}>{depLabel(selectedDeposit.RefundStatus)}</Chip>
             </div>
+            {Number(selectedDeposit.LateDays) > 0 && (
+              <p style={{fontSize:13,color:'var(--muted)'}}>
+                Late fee of ₱{Number(selectedDeposit.LateFeeAmount).toFixed(2)} for {selectedDeposit.LateDays} day(s)
+                at ₱{Number(selectedDeposit.LateFeeDailyRate).toFixed(2)} per day.
+                Deposit after late fee: ₱{Math.max(0, Number(selectedDeposit.AmountHeld) - Number(selectedDeposit.LateFeeAmount)).toFixed(2)}.
+              </p>
+            )}
           </div>
         </Modal>
       )}
