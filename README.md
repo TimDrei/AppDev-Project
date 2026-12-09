@@ -1,13 +1,18 @@
-# AppDev-Project
+# SnapVault
 
-## Late fees
+SnapVault is our App Dev project for renting camera gear. Customers can browse equipment, rent it, and print a receipt once the shop verifies their payment. Shops can manage inventory, check payments, and handle returns and deposits.
 
-Run `database/late_fee_migration.sql` after `database/payment_migration.sql`
-before deploying the late-fee branch. The migration adds deposit fields with
-zero defaults for existing records.
+## Run the demo locally
 
-The demo rate is ₱100 per started 24-hour period after the expected return time.
-Set the PHP environment variable `SNAPVAULT_LATE_FEE_PHP` to a whole-peso amount
-to override it. Set it to zero to disable the deduction. The deduction is capped
-at the held deposit. SnapVault records the deduction and refund status without
-issuing a real payment.
+Start Apache and MySQL in XAMPP. If the project folder is named `snapvault` under `htdocs`, use these links:
+
+- [Log in as a customer or shop](http://localhost/snapvault/public/)
+- [Log in as a superadmin](http://localhost/snapvault/public/superadmin_login.html)
+
+For a fresh setup, use the existing SnapVault database schema and configure your local `public/db_connect.php`. Run the [payment migration](database/payment_migration.sql) first, then the [late-fee migration](database/late_fee_migration.sql). Keep your database credentials local.
+
+## How late fees work
+
+The demo charges ₱100 for every 24 hours late, rounded up to the next full day. A rental returned 25 hours late would owe ₱200, up to the amount of the deposit.
+
+To change the rate, set `SNAPVAULT_LATE_FEE_PHP` in the PHP environment to a whole number of pesos. Set it to `0` to turn off late fees. Payments and refunds are simulated.
