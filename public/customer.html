@@ -505,7 +505,7 @@ const allNotifications = rentals.flatMap(r => {
                                     status === 'Overdue' ? 'rose' : 'muted';
                         return (
                           <tr key={r.RentalID}>
-                            <td><span style={{color:'var(--amber)',fontFamily:"'IBM Plex Mono',monospace",fontSize:12}}>RNT-{r.RentalID}</span></td>
+                            <td><RentalReference rental={r} /></td>
                             <td>{r.Item}</td>
                             <td className="mono-cell">{fmtDate(r.DateOut)}</td>
                             <td className="mono-cell">{fmtDate(r.ExpectedBack)}</td>
@@ -546,7 +546,7 @@ const allNotifications = rentals.flatMap(r => {
                                       status === 'Overdue' ? 'rose' : 'muted';
                           return (
                             <tr key={r.RentalID}>
-                              <td><span style={{color:'var(--amber)',fontFamily:"'IBM Plex Mono',monospace",fontSize:12}}>RNT-{r.RentalID}</span></td>
+                              <td><RentalReference rental={r} /></td>
                               <td>{r.Item}</td>
                               <td className="mono-cell">{fmtDate(r.DateOut)}</td>
                               <td className="mono-cell">{fmtDate(r.ExpectedBack)}</td>
@@ -568,6 +568,18 @@ const allNotifications = rentals.flatMap(r => {
             {!loading && page === 'profile'   && <CustomerProfile profile={profile} rentals={rentals} onProfileUpdated={() => fetch('customer_data.php').then(r=>r.json()).then(d=>{setProfile(d.customer);setRentals(d.rentals||[]);setAvailable(d.availableCount||0);})} />}
         </main>
       </div>
+    </div>
+  );
+}
+
+function RentalReference({ rental }) {
+  return (
+    <div style={{color:'var(--amber)',fontFamily:"'IBM Plex Mono',monospace",fontSize:12}}>
+      RNT-{rental.RentalID}
+      {rental.PaymentStatus === 'Verified' && (
+        <div><a style={{color:'inherit'}} href={`rental_receipt.php?rental=${encodeURIComponent(rental.RentalID)}`}
+          target="_blank" rel="noopener noreferrer" aria-label={`View receipt for RNT-${rental.RentalID}`}>View receipt</a></div>
+      )}
     </div>
   );
 }
@@ -1671,6 +1683,13 @@ function CustomerProfile({ profile, rentals, onProfileUpdated }) {
               </div>
               <Chip tone={depTone(selectedDeposit.RefundStatus)}>{depLabel(selectedDeposit.RefundStatus)}</Chip>
             </div>
+            {Number(selectedDeposit.LateDays) > 0 && (
+              <p style={{fontSize:13,color:'var(--muted)'}}>
+                Late fee of ₱{Number(selectedDeposit.LateFeeAmount).toFixed(2)} for {selectedDeposit.LateDays} day(s)
+                at ₱{Number(selectedDeposit.LateFeeDailyRate).toFixed(2)} per day.
+                Deposit after late fee: ₱{Math.max(0, Number(selectedDeposit.AmountHeld) - Number(selectedDeposit.LateFeeAmount)).toFixed(2)}.
+              </p>
+            )}
           </div>
         </Modal>
       )}

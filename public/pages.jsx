@@ -786,6 +786,12 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 15;
   const filters = ["All","On Loan","Returned","Pending Payment","Rejected"];
+  const returnRental = rentals.find(rental => rental.RentalID === returningId);
+  const lateDays = Number(returnRental?.LateDays || 0);
+  const dailyPenalty = Number(returnRental?.LateFeeDailyRate || 0);
+  const heldDeposit = Math.max(0, Number(returnRental?.HeldDeposit || 0));
+  const lateFee = Math.min(heldDeposit, lateDays * dailyPenalty);
+  const afterLateFee = Math.round((heldDeposit - lateFee) * 100) / 100;
 
   const availableItems = inventory.filter(i => i.Status === "Available");
   const q = search.trim().toLowerCase();
@@ -904,7 +910,7 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
                   {r.Status === "Active" && !r.ActualReturn && (
                     <span
                       style={{fontSize:11.5, color:"var(--amber)", cursor:"pointer", fontWeight:600}}
-                      onClick={() => { setReturningId(r.RentalID); setFormError(null); }}
+                      onClick={() => { setReturningId(r.RentalID); setRefundChoice("Full Refund"); setFormError(null); }}
                     >
                       Mark Returned
                     </span>
@@ -966,6 +972,13 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
                 <option>Full Refund</option><option>Partial Refund</option><option>Forfeited</option>
               </select>
             </FormField>
+            {lateDays > 0 && (
+              <p style={{color:"var(--muted)",fontSize:13}}>
+                Estimated late fee for {lateDays} day(s) at ₱{dailyPenalty.toFixed(2)} per day.
+                The deduction is ₱{lateFee.toFixed(2)}, leaving up to ₱{afterLateFee.toFixed(2)} refundable.
+                The fee is finalized when the return is saved.
+              </p>
+            )}
             {formError && <p style={{color:"var(--rose)", fontSize:12.5, marginTop:4}}>{formError}</p>}
             <button type="button" style={buttonStyle} disabled={saving} onClick={() => setConfirmReturn(true)}>{saving ? "Saving…" : "Confirm Return"}</button>
           </form>
@@ -974,7 +987,7 @@ function RentalsPage({ data, rentalFilter, setRentalFilter }) {
       {confirmReturn && (
         <ConfirmDialog
           title="Mark as Returned"
-          message={`Mark rental RNT-${returningId} as returned with refund status: "${refundChoice}"?`}
+          message={`Mark rental RNT-${returningId} as returned? The late fee is deducted before applying "${refundChoice}".`}
           confirmLabel="Confirm Return"
           confirmTone="green"
           onConfirm={() => { setConfirmReturn(false); submitReturn({ preventDefault:()=>{} }); }}
@@ -1032,7 +1045,14 @@ function DepositsPage({ data }) {
                 <td className="mono-cell">DEP-{d.DepositID}</td>
                 <td className="mono-cell">RNT-{d.RentalID}</td>
                 <td>{d.Customer}</td>
-                <td className="mono-cell">₱{Number(d.AmountHeld).toLocaleString()}</td>
+                <td className="mono-cell">
+                  ₱{Number(d.AmountHeld).toLocaleString()}
+                  {Number(d.LateDays) > 0 && (
+                    <div style={{color:"var(--muted)",fontSize:12}}>
+                      Late fee: ₱{Number(d.LateFeeAmount).toFixed(2)} ({d.LateDays} day(s))
+                    </div>
+                  )}
+                </td>
                 <td><Chip tone={statusTone(d.RefundStatus)}>{d.RefundStatus}</Chip></td>
               </tr>
             ))}
