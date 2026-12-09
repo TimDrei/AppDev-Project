@@ -16,14 +16,15 @@ try {
         SELECT d.DepositID, d.RentalID,
                CONCAT_WS(' ', c.FirstName, NULLIF(c.MiddleName,''), c.LastName) AS Customer,
                GROUP_CONCAT(i.ItemName SEPARATOR ', ') AS Item,
-               d.AmountHeld, d.RefundStatus
+               d.AmountHeld, d.RefundStatus, d.LateDays, d.LateFeeDailyRate, d.LateFeeAmount
         FROM Deposits d
         JOIN Rentals r ON r.RentalID = d.RentalID
         JOIN Customers c ON c.CustomerID = r.CustomerID
         JOIN Rental_Items ri ON ri.RentalID = r.RentalID
         JOIN Inventory i ON i.InventoryID = ri.InventoryID
         WHERE i.ShopID = ?
-        GROUP BY d.DepositID, d.RentalID, c.FirstName, c.MiddleName, c.LastName, d.AmountHeld, d.RefundStatus
+        GROUP BY d.DepositID, d.RentalID, c.FirstName, c.MiddleName, c.LastName,
+                 d.AmountHeld, d.RefundStatus, d.LateDays, d.LateFeeDailyRate, d.LateFeeAmount
         ORDER BY d.DepositID DESC
     ");
     $shopID = (int) $_SESSION['shopID'];
