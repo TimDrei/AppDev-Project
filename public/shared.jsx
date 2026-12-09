@@ -1,5 +1,15 @@
 const { useState, useEffect, useRef } = React;
 
+async function signOut(destination = "index.html") {
+  try {
+    const response = await fetch("logout.php", { method: "POST" });
+    if (!response.ok) throw new Error("Sign-out request failed.");
+    window.location.replace(destination);
+  } catch {
+    window.alert("Could not sign out. Please try again.");
+  }
+}
+
 /* ---------------- Live data fetched from PHP/MariaDB ---------------- */
 
 function useApiData() {

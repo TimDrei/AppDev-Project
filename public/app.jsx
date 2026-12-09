@@ -99,7 +99,7 @@ function App() {
           message="Are you sure you want to sign out of SnapVault?"
           confirmLabel="Sign Out"
           confirmTone="rose"
-          onConfirm={() => { fetch('session_check.php').finally(() => { window.location.href = 'index.html'; }); }}
+          onConfirm={() => signOut()}
           onCancel={() => setConfirmSignOut(false)}
         />
       )}
