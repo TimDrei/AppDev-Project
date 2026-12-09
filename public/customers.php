@@ -5,17 +5,39 @@ include 'db_connect.php';
 $method = $_SERVER['REQUEST_METHOD'];
 
 if ($method === 'GET') {
-    $sql = "SELECT CustomerID, FirstName, MiddleName, LastName,
-               CONCAT_WS(' ', FirstName, NULLIF(MiddleName,''), LastName) AS FullName,
-               IDType, ContactNumber, IDImagePath, VerificationStatus
-        FROM Customers
-        ORDER BY CustomerID DESC";
-    $result = $conn->query($sql);
-    $rows = [];
-    while ($row = $result->fetch_assoc()) {
-        $rows[] = $row;
+    header('Content-Type: application/json');
+    header('Cache-Control: private, no-store');
+    $role = $_SESSION['role'] ?? '';
+    $shopID = (int) ($_SESSION['shopID'] ?? 0);
+    $isSuperAdmin = $role === 'superadmin' && !empty($_SESSION['superAdminID']);
+
+    if (!$isSuperAdmin && !($role === 'shop' && $shopID > 0)) {
+        http_response_code(403);
+        echo json_encode(["error" => "Unauthorized."]);
+        exit;
     }
-    echo json_encode($rows);
+
+    $sql = "SELECT c.CustomerID, c.FirstName, c.MiddleName, c.LastName,
+                   CONCAT_WS(' ', c.FirstName, NULLIF(c.MiddleName,''), c.LastName) AS FullName,
+                   c.IDType, c.ContactNumber, c.VerificationStatus";
+    if ($isSuperAdmin) {
+        $result = $conn->query($sql . ", c.IDImagePath FROM Customers c ORDER BY c.CustomerID DESC");
+    } else {
+        $stmt = $conn->prepare($sql . "
+            FROM Customers c
+            WHERE c.ShopID = ? OR EXISTS (
+                SELECT 1 FROM Rentals r
+                JOIN Rental_Items ri ON ri.RentalID = r.RentalID
+                JOIN Inventory i ON i.InventoryID = ri.InventoryID
+                WHERE r.CustomerID = c.CustomerID AND i.ShopID = ?
+            )
+            ORDER BY c.CustomerID DESC
+        ");
+        $stmt->bind_param("ii", $shopID, $shopID);
+        $stmt->execute();
+        $result = $stmt->get_result();
+    }
+    echo json_encode($result->fetch_all(MYSQLI_ASSOC));
     $conn->close();
     exit;
 }

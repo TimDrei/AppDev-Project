@@ -253,7 +253,7 @@ const allNotifications = rentals.flatMap(r => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   function signOut() {
-    fetch('session_check.php').finally(() => { window.location.href = 'index.html'; });
+    signOut();
   }
 
   return (
