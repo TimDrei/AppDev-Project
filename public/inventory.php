@@ -1,19 +1,38 @@
 <?php
-include 'db_connect.php';
+session_start();
+header('Content-Type: application/json');
+require_once 'db_connect.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
+$role = $_SESSION['role'] ?? '';
+$shopID = (int) ($_SESSION['shopID'] ?? 0);
 
 if ($method === 'GET') {
     $sql = "SELECT i.InventoryID, i.SerialNumber, i.ItemName, i.Description, i.RentalRate, i.ImagePath, i.ConditionStatus, i.Status, i.Archived, c.CategoryName
         FROM Inventory i
-        JOIN Equipment_Categories c ON i.CategoryID = c.CategoryID";
-    $result = $conn->query($sql);
+        JOIN Equipment_Categories c ON i.CategoryID = c.CategoryID
+        JOIN Shop s ON s.ShopID = i.ShopID";
+    if ($role === 'shop') {
+        $sql .= " WHERE i.ShopID = ?";
+        $stmt = $conn->prepare($sql);
+        $stmt->bind_param("i", $shopID);
+        $stmt->execute();
+        $result = $stmt->get_result();
+    } else {
+        $result = $conn->query($sql . " WHERE s.Active = 1");
+    }
     $rows = [];
     while ($row = $result->fetch_assoc()) {
         $rows[] = $row;
     }
     echo json_encode($rows);
     $conn->close();
+    exit;
+}
+
+if ($method !== 'POST' || $role !== 'shop' || $shopID <= 0) {
+    http_response_code($method === 'POST' ? 403 : 405);
+    echo json_encode(["success" => false, "error" => "Inventory changes require a shop session."]);
     exit;
 }
 
@@ -34,6 +53,11 @@ if ($action === 'add') {
     $rentalRate = isset($_POST['RentalRate']) ? (float)$_POST['RentalRate'] : 0.00;
     $condition = $_POST['ConditionStatus'] ?? 'Good';
     $status = $_POST['Status'] ?? 'Available';
+    if (!in_array($status, ['Available', 'Rented', 'Maintenance'], true)) {
+        http_response_code(400);
+        echo json_encode(["success" => false, "error" => "Invalid equipment status."]);
+        exit;
+    }
 
     if (!$serial || !$categoryId || !$itemName) {
         http_response_code(400);
@@ -70,8 +94,8 @@ if ($action === 'add') {
         }
     }
 
-    $stmt = $conn->prepare("INSERT INTO Inventory (ShopID, SerialNumber, CategoryID, ItemName, Description, RentalRate, ImagePath, ConditionStatus, Status) VALUES ((SELECT ShopID FROM Shop LIMIT 1), ?, ?, ?, ?, ?, ?, ?, ?)");
-    $stmt->bind_param("sissdsss", $serial, $categoryId, $itemName, $description, $rentalRate, $imagePath, $condition, $status);
+    $stmt = $conn->prepare("INSERT INTO Inventory (ShopID, SerialNumber, CategoryID, ItemName, Description, RentalRate, ImagePath, ConditionStatus, Status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    $stmt->bind_param("isissdsss", $shopID, $serial, $categoryId, $itemName, $description, $rentalRate, $imagePath, $condition, $status);
 
     if ($stmt->execute()) {
         echo json_encode(["success" => true]);
@@ -92,26 +116,23 @@ if ($action === 'delete') {
     }
     $serial = $data['SerialNumber'];
 
-    $stmt = $conn->prepare("SELECT COUNT(*) AS cnt FROM Rental_Items ri JOIN Rentals r ON r.RentalID = ri.RentalID JOIN Inventory inv ON inv.InventoryID = ri.InventoryID WHERE inv.SerialNumber = ? AND r.ActualReturn IS NULL");
-    $stmt->bind_param("s", $serial);
+    $stmt = $conn->prepare("
+        UPDATE Inventory i SET Archived = 1
+        WHERE i.SerialNumber = ? AND i.ShopID = ? AND i.Archived = 0
+          AND i.Status NOT IN ('Reserved', 'Rented')
+          AND NOT EXISTS (
+              SELECT 1 FROM Rental_Items ri JOIN Rentals r ON r.RentalID = ri.RentalID
+              WHERE ri.InventoryID = i.InventoryID AND r.ActualReturn IS NULL
+                AND r.Status IN ('Active', 'Pending Payment')
+          )
+    ");
+    $stmt->bind_param("si", $serial, $shopID);
     $stmt->execute();
-    $activeCount = $stmt->get_result()->fetch_assoc()['cnt'];
-    $stmt->close();
-
-    if ($activeCount > 0) {
-        http_response_code(409);
-        echo json_encode(["success" => false, "error" => "This item is currently out on rental and can't be deleted."]);
-        exit;
-    }
-
-    $stmt = $conn->prepare("UPDATE Inventory SET Archived = 1 WHERE SerialNumber = ?");
-    $stmt->bind_param("s", $serial);
-
-    if ($stmt->execute()) {
+    if ($stmt->affected_rows === 1) {
         echo json_encode(["success" => true]);
     } else {
-        http_response_code(500);
-        echo json_encode(["success" => false, "error" => $stmt->error]);
+        http_response_code(409);
+        echo json_encode(["success" => false, "error" => "Only unreserved equipment that is not on loan can be archived."]);
     }
     $stmt->close();
     $conn->close();
@@ -126,8 +147,8 @@ if ($action === 'restore') {
     }
     $serial = $data['SerialNumber'];
 
-    $stmt = $conn->prepare("UPDATE Inventory SET Archived = 0 WHERE SerialNumber = ?");
-    $stmt->bind_param("s", $serial);
+    $stmt = $conn->prepare("UPDATE Inventory SET Archived = 0 WHERE SerialNumber = ? AND ShopID = ?");
+    $stmt->bind_param("si", $serial, $shopID);
 
     if ($stmt->execute()) {
         echo json_encode(["success" => true]);
@@ -168,7 +189,15 @@ if ($action === 'edit') {
     if ($description !== null) { $fields[] = "Description = ?";    $types .= "s"; $vals[] = ($description === '' ? null : $description); }
     if ($rentalRate !== null) { $fields[] = "RentalRate = ?";      $types .= "d"; $vals[] = $rentalRate; }
     if ($condition  !== null) { $fields[] = "ConditionStatus = ?"; $types .= "s"; $vals[] = $condition; }
-    if ($status     !== null) { $fields[] = "Status = ?";          $types .= "s"; $vals[] = $status; }
+    if (in_array($status, ['Available', 'Rented', 'Maintenance'], true)) {
+        $fields[] = "Status = CASE WHEN Status = 'Reserved' OR EXISTS (
+            SELECT 1 FROM Rental_Items ri JOIN Rentals r ON r.RentalID = ri.RentalID
+            WHERE ri.InventoryID = Inventory.InventoryID AND r.ActualReturn IS NULL
+              AND r.Status IN ('Active', 'Pending Payment')
+        ) THEN Status ELSE ? END";
+        $types .= "s";
+        $vals[] = $status;
+    }
     if ($categoryId !== null) { $fields[] = "CategoryID = ?";      $types .= "i"; $vals[] = $categoryId; }
 
     // Optional new image
@@ -206,9 +235,10 @@ if ($action === 'edit') {
         $conn->close(); exit;
     }
 
-    $types .= "s";
+    $types .= "si";
     $vals[] = $serial;
-    $stmt = $conn->prepare("UPDATE Inventory SET " . implode(", ", $fields) . " WHERE SerialNumber = ?");
+    $vals[] = $shopID;
+    $stmt = $conn->prepare("UPDATE Inventory SET " . implode(", ", $fields) . " WHERE SerialNumber = ? AND ShopID = ?");
     $stmt->bind_param($types, ...$vals);
     $stmt->execute()
         ? print(json_encode(["success" => true]))
